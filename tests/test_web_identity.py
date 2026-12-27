@@ -170,6 +170,30 @@ def test_trailing_newline_keeps_identity(browser, tmp_path):
 
 
 @requires_fixtures
+def test_intel_syntax_gets_byte_identity(browser, tmp_path):
+    """Intel lines get bytes, {1toN} splits the broadcast rows, and TZCNT,
+    which the wasm XED reads as BSF, is left to the name matcher."""
+    site = tmp_path / "site"
+    _build_site(site)
+    port = _free_port()
+    with _serve(site, port):
+        page = browser.new_page()
+        try:
+            page.add_init_script("window.__simdrefWasmBase = location.origin + '/wasm-v1/';")
+            page.goto(f"http://127.0.0.1:{port}/")
+            rows = page.evaluate(
+                "(text) => resolveIdentityKeys(text, 'x86')",
+                "add rax, rbx\nadd rax, qword ptr [rbx]\ntzcnt eax, eax\n"
+                "vaddps zmm0, zmm1, dword ptr [rax]{1to16}",
+            )
+        finally:
+            page.close()
+    assert [r["status"] for r in rows] == ["row", "row", "no-row", "row"], rows
+    assert "m32_1to16" in rows[3]["key"].lower(), rows[3]
+    assert "r64, r64" in rows[0]["key"].lower() and "r64, m64" in rows[1]["key"].lower()
+
+
+@requires_fixtures
 def test_crlf_and_form_feed_split_like_splitlines(browser, tmp_path):
     """Line terminators never ride on the line (Python's splitlines()):
     \r\n and a form feed split, so the per-line rows line up with the
@@ -764,16 +788,16 @@ def test_identity_upgrades_rows_in_background(browser, tmp_path):
     """wasm responses delayed 10 s: Annotate renders the old-matcher rows
     within 2 s (status: preparing); when identity lands the rows upgrade
     in place to the byte-identity result (status: ready). The served
-    fixture gains an ADD pair whose wrong-shape row wins the old
-    matcher's first-of-ties pick, so the swap is visible on the page."""
+    fixture gains an ADD pair whose any-width row ties in the operand
+    matcher and comes first, so the swap is visible on the page."""
     site = tmp_path / "site"
     _build_site(site)
     index = json.loads((site / "search-index-instructions.json").read_text())
     index["n"] += 2
     for name, values in {
-        "dkey": ["ADD (R64, R64, R64)", "ADD (R64, R64)"],
+        "dkey": ["ADD (R, R64)", "ADD (R64, R64)"],
         "dmn": ["ADD", "ADD"],
-        "sum": ["Decoy add row (wrong shape).", "Adds two integers."],
+        "sum": ["Decoy add row (any width).", "Adds two integers."],
     }.items():
         index["cols"][name].extend(values)
     for name in ("dform", "form", "mn", "key", "isa", "arch", "perf"):

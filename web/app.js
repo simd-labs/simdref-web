@@ -2613,6 +2613,8 @@ const ANN_ATT_SUFFIXES = new Set(["b", "w", "l", "q", "s", "d", "t"]);
 const ANN_STORAGE_KEY = "simdref:annotate:opts:v1";
 const ANN_INPUT_KEY   = "simdref:annotate:input:v1";
 const ANN_INPUT_MAX   = 256 * 1024;  // cap localStorage writes (256 KiB)
+/* identity.js reasons that mean "the bytes name a form the catalog lacks". */
+const NO_CATALOG_ROW = ["no catalog row (iform ", "no catalog row (splits emptied "];
 
 const instructionsByMnem = Object.create(null);
 function buildInstructionsByMnem() {
@@ -2810,61 +2812,135 @@ function lookupForms(mnemonic, isa) {
   return [];
 }
 
-function _operandWidthTokens(operands) {
-  if (!operands) return [];
-  const s = operands.toLowerCase();
-  const tokens = [];
-  // Intel-syntax size specifiers: e.g. "QWORD PTR [rbp-8]".
-  const sizeMap = {byte:"8", word:"16", dword:"32", qword:"64", xmmword:"128", ymmword:"256", zmmword:"512"};
-  for (const [k, v] of Object.entries(sizeMap)) {
-    if (new RegExp(`\\b${k}\\s+ptr\\b`).test(s)) tokens.push(`M${v}`);
-  }
-  // Registers (x86 only for now). Order matters: match longer/wider names first.
-  const regPatterns = [
-    [/\b(?:r[abcd]x|r[sd]i|rbp|rsp|r(?:8|9|1[0-5]))\b/, "R64"],
-    [/\b(?:e[abcd]x|e[sd]i|ebp|esp|r(?:8|9|1[0-5])d)\b/, "R32"],
-    [/\b(?:[abcd]x|[sd]i|bp|sp|r(?:8|9|1[0-5])w)\b/, "R16"],
-    [/\b(?:[abcd][lh]|[sd]il|bpl|spl|r(?:8|9|1[0-5])b)\b/, "R8"],
-    [/\bxmm\d+\b/, "XMM"],
-    [/\bymm\d+\b/, "YMM"],
-    [/\bzmm\d+\b/, "ZMM"],
-    [/\bk[0-7]\b/, "K"],
-  ];
-  for (const [re, tok] of regPatterns) {
-    if (re.test(s)) tokens.push(tok);
-  }
-  return tokens;
+/* Port of annotate.py pick_record: the kind of each line operand against the
+ * same position of the form key, both in Intel order. */
+const ANN_GPR = new Map();  // register name -> R8 | R16 | R32 | R64
+for (const r of ["a", "b", "c", "d", "si", "di", "bp", "sp"]) {
+  const x = r.length === 1 ? r + "x" : r;
+  ANN_GPR.set("r" + x, "R64").set("e" + x, "R32").set(x, "R16").set(r + "l", "R8");
+  if (r.length === 1) ANN_GPR.set(r + "h", "R8");
+}
+for (let i = 8; i < 16; i++) {
+  ANN_GPR.set(`r${i}`, "R64").set(`r${i}d`, "R32").set(`r${i}w`, "R16").set(`r${i}b`, "R8");
+}
+const ANN_SIZE_WORDS = new Set(["byte", "word", "dword", "qword", "xmmword", "ymmword", "zmmword"]);
+
+function _isDigits(s) { return s !== "" && [...s].every(c => c >= "0" && c <= "9"); }
+function _isNumber(s) {
+  const body = s.startsWith("-") ? s.slice(1) : s;
+  return body[0] >= "0" && body[0] <= "9" && Number.isInteger(Number(body));
 }
 
-function _formOperandScore(form, opTokens) {
-  if (!opTokens.length) return 0;
-  const key = (form.display_key || form.key || "").toUpperCase();
-  let score = 0;
-  for (const tok of opTokens) {
-    // Exact token hit = strong signal. R64 must match R64, not R8.
-    if (new RegExp(`\\b${tok}\\b`).test(key)) score += 10;
-    else if (tok.startsWith("R") && key.includes("M" + tok.slice(1))) score += 2; // reg→mem of same width
+function _splitOperands(operands) {
+  const parts = [];
+  let depth = 0, from = 0;
+  for (let i = 0; i <= operands.length; i++) {
+    const c = operands[i];
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (i === operands.length || (c === "," && depth <= 0)) {
+      parts.push(operands.slice(from, i).trim());
+      from = i + 1;
+    }
   }
+  return parts.filter(Boolean);
+}
+
+/* [kind, register name or null] of one operand. */
+function _operandKind(op) {
+  const imm = op.startsWith("$") ? op.slice(1) : op;
+  if (op.startsWith("$") || _isNumber(op)) {
+    if (!_isNumber(imm)) return ["I"];
+    const v = imm.startsWith("-") ? -Number(imm.slice(1)) : Number(imm);
+    if (v === 0) return ["I0"];
+    return ["I" + ([8, 16, 32].find(n => v >= -(2 ** (n - 1)) && v < 2 ** n) || 64)];
+  }
+  const words = op.toLowerCase().split(/\s+/);
+  if (op.includes("(") || op.includes("[") || words.some((w, i) => w === "ptr" && ANN_SIZE_WORDS.has(words[i - 1]))) return ["M"];
+  const name = (op.startsWith("%") ? op.slice(1) : op).toLowerCase();
+  if (ANN_GPR.has(name)) return [ANN_GPR.get(name), name];
+  if (["xmm", "ymm", "zmm"].includes(name.slice(0, 3)) && _isDigits(name.slice(3))) return [name.slice(0, 3).toUpperCase(), name];
+  if (name.length === 2 && name[0] === "k" && name[1] >= "0" && name[1] <= "7") return ["K", name];
+  // A plain symbol (a branch target) is what could also name a label.
+  return [ANN_LABEL_RE.test(op.replaceAll("@", "") + ":") ? "REL" : "?"];
+}
+
+/* Match strength of one form operand against one line operand kind. */
+function _slotScore(form, kind) {
+  const immForm = form[0] === "I" && _isDigits(form.slice(1));
+  const broadcast = form.includes("_1TO");
+  let match = form === kind
+    || { AL: "R8", AX: "R16", EAX: "R32", RAX: "R64", R8H: "R8", R8L: "R8" }[form] === kind
+    || (form === "R" && ["R8", "R16", "R32", "R64"].includes(kind))
+    || (kind === "M" && form[0] === "M")
+    || (kind === "REL" && form.startsWith("REL"));
+  if (kind === "I0") match = form === "0" || immForm;
+  else if (kind[0] === "I") match = immForm && (kind === "I" || Number(form.slice(1)) >= Number(kind.slice(1)));
+  // Near misses: a broadcast row, or a register on a memory row.
+  if (!match) return (kind === "M" && broadcast) || (kind[0] === "R" && form === "M" + kind.slice(1)) ? 2 : 0;
+  const exact = (kind === "I0" && form === "0")
+    || (immForm && form.slice(1) === kind.slice(1))
+    || (kind === "REL" && form === "REL32");
+  return exact ? 12 : 10;
+}
+
+function _formScore(tokens, kinds, aliased) {
+  if (!kinds.length) return -tokens.length;
+  let score = 0, matched = 0;
+  for (let i = 0; i < Math.min(tokens.length, kinds.length); i++) {
+    const pair = _slotScore(tokens[i], kinds[i]);
+    score += pair;
+    if (pair >= 10) matched++;
+  }
+  const extra = tokens.length - kinds.length;
+  score -= extra > 0 ? 20 * extra : -5 * extra;
+  if (!kinds.includes("M") && tokens.some(t => t[0] === "M" && t !== "MM")) score -= 50;
+  if (aliased && tokens[tokens.length - 1] === "0") score += 30;  // zeroing idiom
+  if (matched && matched === kinds.length) score += 5;
   return score;
 }
 
-function pickForm(forms, arch, measurementsByKey, opTokens) {
-  if (!forms.length) return null;
-  const candidates = forms.slice();
-  if (arch) {
-    const archPinned = candidates.filter(f => (measurementsByKey.get(f.key) || []).some(r => r.uarch === arch));
-    if (archPinned.length) candidates.length = 0, candidates.push(...archPinned);
+/* The operands of a form key: the last parenthesised group, upper case. */
+function _formTokens(key) {
+  if (!key.endsWith(")")) return [];
+  const from = key.indexOf("(", key.lastIndexOf(")", key.length - 2) + 1);
+  if (from < 0) return [];
+  return key.slice(from + 1, -1).split(",").map(t => t.trim().toUpperCase()).filter(Boolean);
+}
+
+/* Picks by form list and operand kinds. A render builds new lists, so a change
+ * of the pinned uarch or of the measurements starts empty. */
+const ANN_PICKS = new WeakMap();
+
+function pickForm(forms, arch, measurementsByKey, operands) {
+  if (forms.length < 2) return forms[0] || null;
+  const rows = (f) => measurementsByKey.get(f.key) || [];
+  const slots = _splitOperands(operands).map(_operandKind);
+  const names = slots.map(s => s[1]).filter(Boolean);
+  const aliased = names.length >= 2 && new Set(names).size === 1;
+  const kinds = slots.map(s => s[0]);
+  // AT&T lists sources first; form keys are in Intel order.
+  if (operands.includes("%") || operands.includes("$")) kinds.reverse();
+  let picks = ANN_PICKS.get(forms);
+  if (!picks) ANN_PICKS.set(forms, picks = new Map());
+  const memo = `${kinds}${aliased}`;
+  if (picks.has(memo)) return picks.get(memo);
+  const pinned = arch ? forms.filter(f => rows(f).some(r => r.uarch === arch)) : [];
+  let best = null, bestScore = null;
+  for (const f of (pinned.length ? pinned : forms)) {
+    const key = String(f.form || f.key || "").trim();
+    const measured = rows(f).filter(r => (r.sourceKind || "measured") === "measured");
+    // Operands first, then a plain row over an encoding variant, then coverage.
+    const score = [
+      _formScore(_formTokens(key), kinds, aliased),
+      key.split("(")[0].includes("_") ? 0 : 1,
+      new Set(measured.map(r => r.uarch)).size,
+      new Set(rows(f).map(r => r.uarch)).size,
+    ];
+    const i = bestScore ? score.findIndex((v, j) => v !== bestScore[j]) : 0;
+    if (i >= 0 && (!bestScore || score[i] > bestScore[i])) { best = f; bestScore = score; }
   }
-  let best = candidates[0];
-  let bestScore = -Infinity;
-  for (const f of candidates) {
-    const m = measurementsByKey.get(f.key) || [];
-    const measured = m.filter(r => (r.sourceKind || "measured") === "measured").length;
-    const opScore = _formOperandScore(f, opTokens || []);
-    // Operand match dominates; measurement coverage is the tiebreaker.
-    const score = opScore * 10000 + measured * 100 + m.length;
-    if (score > bestScore) { best = f; bestScore = score; }
-  }
+  picks.set(memo, best);
   return best;
 }
 
@@ -3187,40 +3263,41 @@ function showAnnHover(line) {
 }
 
 /* One render pass over a parsed document. identityResults null renders
- * the regex/width matcher (the site without identity data); an array
+ * the operand matcher (the site without identity data); an array
  * upgrades every row to the byte-identity pick. docSeq guards the
  * final write: a newer document owns the output. */
 async function renderAnnotateOutput(parsed, isa, identityResults, docSeq) {
   const out = $("ann-output");
-  const mnems = new Set();
-  for (const p of parsed) if (p.kind === "instruction") mnems.add(p.mnemonic.toUpperCase());
 
-  /* Byte identity: one llvm-mc run per document when the encodings
-   * shard is there. Per line, identityByLine holds the instruction
-   * entry for the shard key (or null for no-row lines). */
-  let identityByLine = null;
+  /* Byte identity: one llvm-mc run per document when the encodings shard
+   * is there. It names the row of a line, or says the catalog has none;
+   * every other line goes to the operand matcher, as in annotate.py. */
+  const identified = new Map();  // 1-based line -> [entry] or []
   if (identityResults) {
     buildInstructionsByKey();
-    identityByLine = new Map();
     for (const r of identityResults) {
-      identityByLine.set(r.n, r.key ? instructionsByKey[r.key] || null : null);
+      const entry = r.key && instructionsByKey[r.key];
+      if (entry) identified.set(r.n, [entry]);
+      else if (r.reason === "no catalog row" || NO_CATALOG_ROW.some(p => (r.reason || "").startsWith(p))) {
+        identified.set(r.n, []);
+      }
     }
   }
+  const byMnem = new Map();  // one list per mnemonic, the key of ANN_PICKS
+  const candidates = parsed.map((p, i) => {
+    if (p.kind !== "instruction") return null;
+    const known = identified.get(i + 1);
+    /* A mnemonic without any row of its own (AT&T "addq") proves no miss. */
+    if (known && (known.length || instructionsByMnem[p.mnemonic.toUpperCase()])) return known;
+    const mnem = p.mnemonic.toUpperCase();
+    if (!byMnem.has(mnem)) byMnem.set(mnem, lookupForms(mnem, isa));
+    return byMnem.get(mnem);
+  });
 
   // Dedup prefix fetches up-front.
   const prefixes = new Set();
-  if (identityByLine) {
-    for (const entry of identityByLine.values()) {
-      if (entry) prefixes.add(chunkPrefix(entry.mnemonic));
-    }
-  } else {
-    /* shortcut: the regex/width matcher below stays as the fallback
-     * until the data release ships search-index-encodings.json on
-     * data-latest; the "any" ISA choice needs it even then. */
-    for (const m of mnems) {
-      const forms = lookupForms(m, isa);
-      for (const f of forms) prefixes.add(chunkPrefix(f.mnemonic));
-    }
+  for (const forms of candidates) {
+    for (const f of forms || []) prefixes.add(chunkPrefix(f.mnemonic));
   }
   _annStatusBase = `fetching ${prefixes.size} chunk${prefixes.size === 1 ? "" : "s"}…`;
   _renderAnnStatus();
@@ -3247,14 +3324,7 @@ async function renderAnnotateOutput(parsed, isa, identityResults, docSeq) {
       outLines.push(highlightAsm(p.raw, isa));
       continue;
     }
-    let form = null;
-    if (identityByLine) {
-      form = identityByLine.get(lineNo) || null;
-    } else {
-      const forms = lookupForms(p.mnemonic, isa);
-      const opTokens = isa === "x86" ? _operandWidthTokens(p.operands) : [];
-      form = forms.length ? pickForm(forms, opts.arch, measurementsByKey, opTokens) : null;
-    }
+    const form = pickForm(candidates[lineNo - 1], opts.arch, measurementsByKey, p.operands);
     if (!form) {
       unknown++;
       outLines.push(`${highlightAsm(p.raw, isa)}   <span class="hl-unknown">${p.trailing ? "" : "# ??"}</span>`);

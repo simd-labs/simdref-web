@@ -33,7 +33,7 @@ const ARCH_CFG = Object.freeze({
       "+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512ifma,+vaes,+vpclmulqdq," +
       "+avx,+avx2,+fma,+f16c,+bmi,+bmi2,+lzcnt,+movbe",
   },
-  aarch64: { triple: "aarch64-unknown-linux-gnu", mattr: "+sve,+sve2,+sve2p1,+sme,+sme2,+sme2p1" },
+  aarch64: { triple: "aarch64-unknown-linux-gnu", mattr: "+all" },
   riscv64: { triple: "riscv64-unknown-linux-gnu", mattr: "+m,+a,+f,+d,+c,+v,+zba,+zbb,+zbs" },
 });
 
@@ -434,7 +434,7 @@ function agenFacts(d) {
   };
 }
 
-function x86Pick(pool, d, immUnknown) {
+function x86Pick(pool, d, immUnknown, text) {
   let cur = pool.slice();
   const filt = (stageOk, pred) => {
     if (cur.length <= 1 || !stageOk) return;
@@ -481,7 +481,9 @@ function x86Pick(pool, d, immUnknown) {
     cur.some((row) => "zeroing" in row.attrs),
     (a) => ("zeroing" in a ? a.zeroing : zeroing) === zeroing
   );
-  return cur;
+  /* The attributes tie M32_1toN with plain memory: the {1toN} text splits. */
+  const broadcast = cur.filter((row) => row.key.includes("_1to") === text.includes("{1to"));
+  return broadcast.length ? broadcast : cur;
 }
 // The Python default is "1" if imm_zero else "0", i.e. the state
 // itself; a missing attr then always matches.
@@ -490,11 +492,11 @@ function x86Pick(pool, d, immUnknown) {
 // document pipeline (asm_identity._probe_lines and friends)
 // --------------------------------------------------------------------
 
-function mcArgs(arch) {
+function mcArgs(arch, syntax = "att", compressed = true) {
   const cfg = ARCH_CFG[arch];
   const args = [`--triple=${cfg.triple}`, "-show-encoding", "-show-inst"];
-  if (cfg.mattr) args.push(`-mattr=${cfg.mattr}`);
-  if (arch === "x86") args.push("-x86-asm-syntax=att");
+  if (cfg.mattr) args.push(`-mattr=${compressed ? cfg.mattr : cfg.mattr.replace(",+c,", ",")}`);
+  if (arch === "x86") args.push(`-x86-asm-syntax=${syntax}`);
   return args;
 }
 
@@ -614,8 +616,8 @@ async function stringSpansLines(tools, lines, arch) {
   return false;
 }
 
-async function probeLines(tools, lines, arch) {
-  const args = mcArgs(arch);
+async function probeLines(tools, lines, arch, syntax, compressed) {
+  const args = mcArgs(arch, syntax, compressed);
   /* The map comes from llvm-mc's own output, never from counting: a
    * unique label (the line marker) stands before every source line and
    * echoes back among the output blocks, so the blocks after marker i
@@ -711,31 +713,43 @@ function rvTiebreak(rows, opcode) {
   return refineSubset(rows.map((row) => ({ mask: row.mask, match: row.match, key: row.key })));
 }
 
+/* The rows the line's own mnemonic names, or none. */
+function spelled(rows, text) {
+  const word = text.trim().split(/\s+/)[0].toLowerCase();
+  return rows.filter((row) => row.key.slice(row.key.indexOf(":") + 1).split(" ")[0] === word);
+}
+
 function identifyWords(probed, results, arch) {
   const docBase = arch === "riscv32" ? "RV32" : "RV64";
   for (const [entry, result] of zip(probed, results)) {
     if (entry.status !== "OK") continue;
     const raw = bytesToWords(entry.bytes);
     const covered = coveredWord(coveredBits(entry.bytes));
-    let rows, checks;
+    let rows, checks, word;
     if (arch === "aarch64") {
       if (raw.length !== 4) { result.reason = "no catalog row (not one 32-bit word)"; continue; }
-      const word = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
+      word = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
       /* A fixup placeholder covers pattern bits (audit A4): match the
        * known bits only, never the zero fill. */
       checks = shard.a64.filter((p) => ((word ^ p.match) & p.mask & ~covered) === 0);
-      rows = refineSubset(checks);
+      const named = spelled(checks, entry.text);
+      rows = refineSubset(named.length ? named : checks);
     } else {
       if (raw.length !== 2 && raw.length !== 4) {
         result.reason = "no catalog row (not a 16/32-bit word)";
         continue;
       }
       const dv = new DataView(raw.buffer, raw.byteOffset, raw.length);
-      const word = raw.length === 2 ? dv.getUint16(0, true) : dv.getUint32(0, true);
+      word = raw.length === 2 ? dv.getUint16(0, true) : dv.getUint32(0, true);
       checks = rvPatternsFor(docBase).filter(
         (p) => p.bits === raw.length * 8 && ((word ^ p.match) & p.mask & ~covered) === 0
       );
       rows = checks.length > 1 ? rvTiebreak(checks, entry.opcode) : checks;
+    }
+    /* Byte-identical rows are spellings of one encoding (B.CC and B.LO). */
+    if (rows.length > 1) {
+      const named = spelled(rows, entry.text);
+      if (named.length) rows = named;
     }
     if (covered) {
       /* The row is decided without the placeholder only when one row
@@ -743,8 +757,11 @@ function identifyWords(probed, results, arch) {
        * reads no covered bit: then the pattern holds for every value
        * of the placeholder and the row is not a guess. (audit A4) */
       const keys = [...new Set(rows.map((r) => r.key))];
-      const decided =
-        keys.length === 1 && checks.some((c) => (c.mask & covered) === 0 && c.key === keys[0]);
+      const opcode = "riscv:" + String(entry.opcode || "").toLowerCase().replace(/_/g, ".");
+      /* A marked byte keeps its printed digits: the opcode pick must agree with them. */
+      const placeholder = coveredWord(coveredBits(entry.bytes.replaceAll("'A'", "")));
+      const decided = keys.length === 1 && checks.some((c) => c.key === keys[0]
+        && ((c.mask & covered) === 0 || (c.key === opcode && ((word ^ c.match) & c.mask & ~placeholder) === 0)));
       if (decided) {
         result.status = "row";
         result.key = keys[0];
@@ -793,6 +810,10 @@ async function identifyX86(tools, probed, results) {
   const facts = parseXedFacts(await runXed(tools, hexes), hexes.length);
   for (const [[entry, result], fact] of zip(pending, facts)) {
     if ("error" in fact) { result.reason = `no catalog row (XED ${fact.error})`; continue; }
+    /* shortcut: the wasm XED reads TZCNT and LZCNT as BSF and BSR, so the name
+     * matcher takes these lines. Remove when the XED build decodes them. */
+    const word = entry.text.trim().toLowerCase();
+    if (fact.iform.startsWith("BS") && (word.startsWith("tzcnt") || word.startsWith("lzcnt"))) continue;
     const pool = shard.iform.get(fact.iform) || [];
     if (!pool.length) { result.reason = `no catalog row (iform ${fact.iform} absent)`; continue; }
     /* A fixup placeholder covers the immediate value (audit A1): the
@@ -801,7 +822,7 @@ async function identifyX86(tools, probed, results) {
     const covered = coveredBits(entry.bytes).some((byte) => byte !== 0);
     let rows;
     try {
-      rows = pool.length > 1 ? x86Pick(pool, fact, covered) : pool;
+      rows = pool.length > 1 ? x86Pick(pool, fact, covered, entry.text) : pool;
     } catch (e) {
       result.reason = `no catalog row (${e.message})`;
       continue;
@@ -837,12 +858,47 @@ export async function identifyDocument(tools, text, arch) {
   /* splitAsmLines (lines.js) numbers the lines exactly as app.js
    * splits the document for rendering, so the rows join on the same
    * line index. */
-  const lines = splitAsmLines(text);
+  let lines = splitAsmLines(text);
   /* A quoted string that spans a line break breaks byte identity (see
    * stringSpansLines): the whole document gets no byte identity and
    * the old name matcher answers. */
   if (await stringSpansLines(tools, lines, arch)) return null;
-  const probed = await probeLines(tools, lines, arch);
+  /* The CLI assembles instruction lines alone: a RISC-V ".attribute" or
+   * ".option" directive would turn compression back on. */
+  if (arch.startsWith("riscv")) {
+    lines = lines.map((line) => (classifyLine(line) === "directive" ? "" : line));
+  }
+  /* asm_identity.identify_lines: a line with "%" or "$" reads as AT&T and any
+   * other x86 line as Intel, with a retry in the other syntax on rejection. */
+  const own = (line) =>
+    arch === "x86" && !line.includes("%") && !line.includes("$") ? "intel" : "att";
+  const [first, second] =
+    lines.filter((line) => own(line) === "intel").length * 2 > lines.length
+      ? ["intel", "att"] : ["att", "intel"];
+  /* With +c llvm-mc compresses "addi" to C.ADDI bytes, so only a "c." line
+   * takes it (asm_identity._probe_lines_split). */
+  const compressed = !arch.startsWith("riscv");
+  const probed = await probeLines(tools, lines, arch, first, compressed);
+  const retry = lines.map((line, i) =>
+    arch === "x86" &&
+    (probed[i].status === "REJECTED" || (probed[i].status === "OK" && own(line) !== first)));
+  if (retry.includes(true)) {
+    /* Only settled instructions go: directives and comment bounds keep the mode. */
+    const rest = lines.map((line, i) =>
+      !retry[i] && probed[i].status === "OK" && !line.includes("/*") && !line.includes("*/")
+        ? "" : line);
+    const other = await probeLines(tools, rest, arch, second);
+    other.forEach((entry, i) => {
+      if (entry.status === "OK" && (own(lines[i]) === second || probed[i].status !== "OK")) {
+        probed[i] = entry;
+      }
+    });
+  }
+  const isC = (line) => line.trim().toLowerCase().startsWith("c.");
+  if (!compressed && lines.some(isC)) {
+    const withC = await probeLines(tools, lines, arch, "att", true);
+    lines.forEach((line, i) => { if (isC(line)) probed[i] = withC[i]; });
+  }
   const results = probed.map((entry) => ({
     n: entry.n,
     text: entry.text,

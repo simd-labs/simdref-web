@@ -382,56 +382,56 @@
   "text": "addi sp, sp, -16",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.addi"
+  "key": "riscv:addi"
  },
  {
   "n": 56,
   "text": "sd ra, 8(sp)",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.sdsp"
+  "key": "riscv:sd"
  },
  {
   "n": 57,
   "text": "ld ra, 8(sp)",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.ldsp"
+  "key": "riscv:ld"
  },
  {
   "n": 58,
   "text": "addi a0, a0, 1",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.addi"
+  "key": "riscv:addi"
  },
  {
   "n": 59,
   "text": "lw a0, 0(a1)",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.lw"
+  "key": "riscv:lw"
  },
  {
   "n": 60,
   "text": "sw a0, 0(a1)",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.sw"
+  "key": "riscv:sw"
  },
  {
   "n": 61,
   "text": "beq a0, a1, .L2",
-  "status": "no-row",
+  "status": "row",
   "reason": "no catalog row (fixup placeholder covers a pattern field)",
-  "key": null
+  "key": "riscv:beq"
  },
  {
   "n": 62,
   "text": "bne a0, zero, .L3",
-  "status": "no-row",
+  "status": "row",
   "reason": "no catalog row (fixup placeholder covers a pattern field)",
-  "key": null
+  "key": "riscv:bne"
  },
  {
   "n": 63,
@@ -445,7 +445,7 @@
   "text": "jalr zero, 0(ra)",
   "status": "row",
   "reason": "",
-  "key": "riscv:c.jr"
+  "key": "riscv:jalr"
  },
  {
   "n": 65,

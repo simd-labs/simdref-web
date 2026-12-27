@@ -31,13 +31,13 @@ from conftest import (  # noqa: E402
 
 SAMPLE = "addq %rax, %rbx\nvaddps %ymm2, %ymm1, %ymm0\nfoobarq %rax, %rbx"
 
-# outputAsText() for SAMPLE at the base commit 95455b5, against a real
-# simdref export: the .sa payload the hover change must not alter.
+# outputAsText() for SAMPLE against a real simdref export, with the register
+# forms: the .sa payload the hover must not alter.
 BASE_SA = (
-    "addq %rax, %rbx   # Add 64-bit integer operands. | lat=8.33c "
-    "cpi=0.83 [avg of 36 archs, measured]\n"
+    "addq %rax, %rbx   # Add 64-bit operands. | lat=1.0c "
+    "cpi=0.29 [avg of 36 archs, measured]\n"
     "vaddps %ymm2, %ymm1, %ymm0   # Add Packed Single Precision "
-    "Floating-Point Values. | lat=11.19c cpi=0.65 [avg of 26 archs, "
+    "Floating-Point Values. | lat=3.12c cpi=0.63 [avg of 26 archs, "
     "measured]\n"
     "foobarq %rax, %rbx   # ??"
 )
