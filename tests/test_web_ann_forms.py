@@ -111,6 +111,18 @@ def test_a64_operand_count(browser, forms_url):
     assert _latencies(browser, forms_url, "fadd s0, s1, s2", isa="arm") == [2]
 
 
+def test_an_immediate_is_not_a_comment(browser, forms_url):
+    text = "fadd s0, #1, s2\nfadd s0, s1, #:lo12:x\nfadd s0, s1 // two operands"
+    assert _latencies(browser, forms_url, text, isa="arm") == [2, 2, 8]
+
+
+def test_a_commented_line_gets_one_row(browser, forms_url):
+    text = "addq %rbx, %rax # 8-byte Spill\naddq %rbx, %rax\t#, tmp99\naddq $32, %rax #12.5"
+    assert _latencies(browser, forms_url, text) == [3, 3, 1]
+    done = "addq %rbx, %rax   # lat=9.0c cpi=1.0 [CORE, measured]\nfoo   # ??"
+    assert _latencies(browser, forms_url, done) == [9, None]
+
+
 def test_line_without_byte_identity_goes_to_the_matcher(browser, forms_url):
     """A branch target is a placeholder, so identity names no row."""
     reply = {"status": "no-row", "key": None}

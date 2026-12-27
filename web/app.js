@@ -2607,7 +2607,11 @@ function _ingestIntrinsics(metaNode) {
  * Client-side port of src/simdref/annotate.py. Reuses the data module's
  * fetchJson, chunkPrefix, loadChunk helpers. Zero backend.
  */
-const ANN_INSTR_RE = /^(?<indent>[ \t]*)(?<mnemonic>[A-Za-z][A-Za-z0-9_.]*)(?:[ \t]+(?<operands>[^#\n]*?))?(?:[ \t]*(?<trailing>#.*))?$/;
+const ANN_INSTR_RE = /^(?<indent>[ \t]*)(?<mnemonic>[A-Za-z][A-Za-z0-9_.]*)(?:[ \t]+(?<operands>.*))?$/;
+/* annotate.py _split_comment: "#1" and "#:lo12:x" are AArch64 immediates. A
+ * compiler writes the source position "#12.5" after the last operand. */
+const ANN_COMMENT_RE = /#(?!-?[0-9:])|(?<=[^,\s])\s+#(?=[0-9]+\.[0-9])/;
+const ANN_ROW_RE = /# (?:\?\?|.*lat=.* cpi=.*\])$/;  // a row of an earlier run
 const ANN_LABEL_RE = /^[ \t]*[A-Za-z_.$][\w.$]*:/;
 const ANN_ATT_SUFFIXES = new Set(["b", "w", "l", "q", "s", "d", "t"]);
 const ANN_STORAGE_KEY = "simdref:annotate:opts:v1";
@@ -2788,15 +2792,16 @@ function parseAsmLine(line) {
   if (bare.startsWith("#") || bare.startsWith("//")) return { kind: "comment", raw };
   if (bare.startsWith(".")) return { kind: "directive", raw };
   if (ANN_LABEL_RE.test(raw)) return { kind: "label", raw };
-  const m = ANN_INSTR_RE.exec(raw);
-  if (!m) return { kind: "comment", raw };
+  const comment = ANN_COMMENT_RE.exec(raw);
+  const cut = comment ? comment.index + comment[0].length - 1 : raw.length;
+  const m = ANN_INSTR_RE.exec(raw.slice(0, cut));
+  if (!m || ANN_ROW_RE.test(raw)) return { kind: "comment", raw };
   return {
     kind: "instruction",
     raw,
     indent: m.groups.indent || "",
     mnemonic: m.groups.mnemonic || "",
     operands: (m.groups.operands || "").trim(),
-    trailing: (m.groups.trailing || "").trim(),
   };
 }
 
@@ -3327,7 +3332,7 @@ async function renderAnnotateOutput(parsed, isa, identityResults, docSeq) {
     const form = pickForm(candidates[lineNo - 1], opts.arch, measurementsByKey, p.operands);
     if (!form) {
       unknown++;
-      outLines.push(`${highlightAsm(p.raw, isa)}   <span class="hl-unknown">${p.trailing ? "" : "# ??"}</span>`);
+      outLines.push(`${highlightAsm(p.raw, isa)}   <span class="hl-unknown"># ??</span>`);
       continue;
     }
     if (!opts.perf && !opts.docs) {
@@ -3336,7 +3341,7 @@ async function renderAnnotateOutput(parsed, isa, identityResults, docSeq) {
     }
     const measurements = measurementsByKey.get(form.key) || [];
     const annotation = formatAnnotation(form, measurements, opts);
-    if (!annotation || p.trailing) {
+    if (!annotation) {
       outLines.push(highlightAsm(p.raw, isa));
       continue;
     }
