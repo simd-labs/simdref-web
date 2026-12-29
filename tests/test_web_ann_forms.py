@@ -133,3 +133,18 @@ def test_line_without_byte_identity_goes_to_the_matcher(browser, forms_url):
     ]
     text = "jne .L3\nadd rax, rbx\nadd rax, 32"
     assert _latencies(browser, forms_url, text, identity=identity) == [6, None, None]
+
+
+def test_a_width_in_the_summary_does_not_hide_it(browser, forms_url):
+    """The operands of VPMADD52LUQ have 128 bits, the products 52."""
+    page = browser.new_page()
+    try:
+        page.goto(forms_url)
+        text = page.evaluate(
+            """() => formatAnnotation(
+                {summary: 'Adds 52-bit products.', display_key: 'VPMADD52LUQ (XMM, XMM, M128)'},
+                [], {docs: true, perf: false})"""
+        )
+    finally:
+        page.close()
+    assert text == "Adds 52-bit products."

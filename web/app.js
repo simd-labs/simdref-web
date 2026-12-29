@@ -3014,24 +3014,9 @@ function _fmtNum(x) {
   return Number.isInteger(x) ? x.toFixed(1) : (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(2));
 }
 
-/* The SDM ingest propagates a generic blurb (e.g. "Move 32-bit integer
- * operands.") to every MOV variant, including forms like MOV (M64, R64)
- * where it's plainly wrong. If the summary's stated N-bit width doesn't
- * match any width in the form's display_key, drop it — a wrong blurb is
- * worse than none. */
-function _summaryMatchesForm(summary, form) {
-  const m = /(\d+)\s*-?\s*bit/i.exec(summary || "");
-  if (!m) return true;
-  const declared = m[1];
-  const key = String(form.display_key || form.key || "");
-  const widths = [...key.matchAll(/[MRI](\d+)/g)].map(x => x[1]);
-  if (!widths.length) return true;
-  return widths.includes(declared);
-}
-
 function formatAnnotation(entry, measurements, opts) {
   const parts = [];
-  if (opts.docs && entry.summary && _summaryMatchesForm(entry.summary, entry)) {
+  if (opts.docs && entry.summary) {
     parts.push(entry.summary.trim());
   }
   if (opts.perf) {
