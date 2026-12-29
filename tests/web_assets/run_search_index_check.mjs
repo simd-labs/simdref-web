@@ -147,6 +147,7 @@ const probe = `
   extendBuckets: (e, b) => extendBuckets(e, b),
   candidateIndexes: (q) => candidateIndexes(q),
   tokens: (s) => tokens(s),
+  rankEntry: (q, e) => rankEntry(q, e),
 };
 `;
 
@@ -248,6 +249,13 @@ for (const want of ["_mm_add_ps", "_mm256_add_ps", "vaddq_u8"]) {
   assert(intrNames.has(want),
          `Phase 2: 'add' intrinsic results missing ${want}; got ${[...intrNames].join(",")}`);
 }
+
+// An exact name ranks above a row whose ISA has that name.
+const fmaName = {kind: "intrinsic", title: "fma", item: {name: "fma"}, fields: ["fma", "CUDA"]};
+const fmaIsa = {kind: "instruction", title: "VFMADD132PD (XMM, XMM, XMM)",
+                item: {key: "x86:vfmadd132pd (xmm, xmm, xmm)", mnemonic: "VFMADD132PD"},
+                fields: ["VFMADD132PD", "FMA"]};
+assert(T.rankEntry("FMA", fmaName) > T.rankEntry("FMA", fmaIsa), "exact name 'fma' ranks below the FMA ISA rows");
 
 // ── Source check: the Phase-2 ingest pump must call extendBuckets,
 // otherwise intrinsics would never reach byKind / byFamily and the kind

@@ -542,6 +542,9 @@ function rankEntry(query, entry) {
   if (kind === "intrinsic" && !hasOverlap(query, entry.kind === "intrinsic" ? entry.item.name : entry.item.key)) return -Infinity;
   if (kind === "instruction" && !hasOverlap(query, entry.kind === "instruction" ? entry.item.key : entry.item.name)) return -Infinity;
   let score = Math.max(...entry.fields.map(f => scoreText(query, f)));
+  // The name "fma" outranks the rows of the ISA "FMA".
+  const name = entry.kind === "intrinsic" ? entry.item.name : entry.item.mnemonic;
+  if (name.toLowerCase() === query.trim().toLowerCase()) score += 100;
   if (entry.kind === "intrinsic") {
     const wq = new Set(tokens(query).filter(t => /^mm\d+$|^xmm$|^ymm$|^zmm$/.test(t)));
     const wt = new Set(tokens(entry.title).filter(t => /^mm\d+$|^xmm$|^ymm$|^zmm$/.test(t)));
