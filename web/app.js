@@ -225,10 +225,9 @@ function isaVisible(item) {
 
 function armArchVisible(item) {
   if (!enabledArmArch) return true;
-  // Only intrinsics carry arm_arch classification; instructions are not filtered.
   if (!(item.isa_families || []).includes("Arm")) return true;
-  const bucket = item.arm_arch || null;
-  return bucket !== null && enabledArmArch.has(bucket);
+  // Rows without a bucket, such as all instructions, are A64.
+  return enabledArmArch.has(item.arm_arch || "A64");
 }
 
 /* The numeric level of an "sm_XX" floor string. Same split-based parse
@@ -295,7 +294,7 @@ function extendBuckets(entries, baseIndex) {
     const fams = e.item.isa_families || [];
     if (fams.length === 0) _pushBucket(byFamily, "__none", i);
     for (const f of fams) _pushBucket(byFamily, f, i);
-    const arch = e.item.arm_arch || "__none";
+    const arch = e.item.arm_arch || "A64"; // as in armArchVisible
     _pushBucket(byArmArch, arch, i);
     _pushBucket(byCategory, e.item.category || "__none", i);
   }

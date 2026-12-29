@@ -84,6 +84,23 @@ def no_cuda_preset_url(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def arm_presets_url(tmp_path_factory):
+    def add_arm(spec):
+        for name, buckets in (("arm32", ["A32", "BOTH"]), ("arm64", ["A64", "BOTH"])):
+            spec["presets"][name] = {
+                "families": ["Arm"],
+                "subs": ["NEON"],
+                "arm_arch": buckets,
+                "kind": ["intrinsic", "instruction"],
+            }
+
+    out = _make_site(tmp_path_factory, "web-presets-arm", add_arm)
+    port = _free_port()
+    with _serve(out, port):
+        yield f"http://127.0.0.1:{port}/"
+
+
+@pytest.fixture(scope="module")
 def shared_ref_url(tmp_path_factory):
     """Fixture site where the intrinsic's reference_url equals the URL of
     its linked instruction row."""
@@ -226,6 +243,26 @@ def test_cuda_fallback_preset_selects_cuda_and_ptx(browser, no_cuda_preset_url):
         keys = page.eval_on_selector_all("#results .result", "els => els.map(e => e.dataset.key)")
         assert "ptx:activemask.b32" in keys, keys
         assert "__activemask" in keys, keys
+    finally:
+        page.close()
+
+
+def test_arm_row_without_a_bucket_is_a64(browser, arm_presets_url):
+    """No Arm instruction has an arm_arch bucket: the arm64 preset shows
+    such a row and the arm32 preset hides it."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        _open(page, arm_presets_url)
+        for preset, visible in (("arm64", True), ("arm32", False)):
+            _open_picker(page)
+            page.locator(f"#isa-{preset}").click()
+            page.locator("#query").fill("vadd_s32")
+            page.wait_for_timeout(500)
+            keys = page.eval_on_selector_all(
+                "#results .result", "els => els.map(e => e.dataset.key)"
+            )
+            assert ("vadd_s32" in keys) == visible, (preset, keys)
+            page.keyboard.press("Escape")
     finally:
         page.close()
 
