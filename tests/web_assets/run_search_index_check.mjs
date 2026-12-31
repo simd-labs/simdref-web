@@ -148,6 +148,7 @@ const probe = `
   candidateIndexes: (q) => candidateIndexes(q),
   tokens: (s) => tokens(s),
   rankEntry: (q, e) => rankEntry(q, e),
+  x86ConditionNames: (i) => x86ConditionNames(i),
 };
 `;
 
@@ -256,6 +257,13 @@ const fmaIsa = {kind: "instruction", title: "VFMADD132PD (XMM, XMM, XMM)",
                 item: {key: "x86:vfmadd132pd (xmm, xmm, xmm)", mnemonic: "VFMADD132PD"},
                 fields: ["VFMADD132PD", "FMA"]};
 assert(T.rankEntry("FMA", fmaName) > T.rankEntry("FMA", fmaIsa), "exact name 'fma' ranks below the FMA ISA rows");
+
+// Each name of an x86 condition finds the row of the catalog, and only on x86.
+for (const [mnemonic, names] of [["JZ", "JE"], ["JNZ", "JNE"], ["CMOVNBE", "CMOVA"], ["SETB", "SETC SETNAE"], ["SETZUNLE", "SETZUG"], ["CTESTNP", "CTESTPO"], ["JMP", ""], ["SETSSBSY", ""], ["SETO", ""]]) {
+  const got = T.x86ConditionNames({architecture: "x86", mnemonic}).join(" ");
+  assert(got === names, `other names of ${mnemonic}: got '${got}', want '${names}'`);
+}
+assert(!T.x86ConditionNames({architecture: "arm", mnemonic: "SETP"}).length, "an Arm row got the name of an x86 condition");
 
 // ── Source check: the Phase-2 ingest pump must call extendBuckets,
 // otherwise intrinsics would never reach byKind / byFamily and the kind

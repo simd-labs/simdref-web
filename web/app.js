@@ -556,6 +556,16 @@ function rankEntry(query, entry) {
 }
 
 /* ── Search index ─────────────────────────────────────────────────── */
+// The other names of each x86 condition: the catalog has JZ, not JE. The same table is in simdref storage.py.
+const X86_CONDITION_NAMES = {
+  b: ["c", "nae"], nb: ["nc", "ae"], z: ["e"], nz: ["ne"], be: ["na"], nbe: ["a"],
+  p: ["pe"], np: ["po"], l: ["nge"], nl: ["ge"], le: ["ng"], nle: ["g"],
+};
+function x86ConditionNames(item) {
+  const m = item.architecture === "x86" && /^(j|cmov|setzu|set|cfcmov|ccmp|ctest)(n?(?:be|le|[bzpl]))$/i.exec(item.mnemonic);
+  return m ? X86_CONDITION_NAMES[m[2].toLowerCase()].map(c => m[1] + c.toUpperCase()) : [];
+}
+
 function buildSearchIndexes(entries) {
   searchTokenIndex = new Map();
   searchPrefixIndex = new Map();
@@ -2407,7 +2417,7 @@ dataReady.then(() => {
 
       searchEntries = data.instructions.map(i => ({
         kind: "instruction", key: i.key, title: i.display_key || i.key, subtitle: i.summary || "", item: i,
-        fields: i.search_fields || [i.display_mnemonic || i.mnemonic || "", i.display_form || i.form || "", i.summary || "", i.display_isa || displayIsa(i.isa)],
+        fields: [...(i.search_fields || [i.display_mnemonic || i.mnemonic || "", i.display_form || i.form || "", i.summary || "", i.display_isa || displayIsa(i.isa)]), ...x86ConditionNames(i)],
       }));
 
       buildSearchIndexes(searchEntries);
