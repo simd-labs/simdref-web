@@ -2715,7 +2715,7 @@ window.addEventListener("load", () => {
 async function resolveIdentityKeys(text, isa) {
   const cfg = IDENTITY_ISAS[isa];
   if (!cfg || typeof Worker === "undefined") return null;
-  const rows = await loadEncodingsShard();
+  const rows = await dataReady.then(() => loadEncodingsShard());
   if (!rows) return null;
   if (!_identityWorker) _identityWorker = _newIdentityWorker(rows);
   const state = _identityWorker;

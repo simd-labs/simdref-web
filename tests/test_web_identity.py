@@ -1033,8 +1033,8 @@ def test_annotate_view_highlights_its_own_nav_pill(browser, tmp_path):
 @requires_fixtures
 def test_warmup_waits_for_the_data_module(browser, tmp_path):
     """data.js arrives after the load event, as on a slow machine: the
-    warm-up still runs. The previous warm-up called a function that the
-    module had not set yet, and stopped with a TypeError."""
+    warm-up still runs, and so does an identity request made before. The
+    module sets the function that both call."""
     site = tmp_path / "site"
     _build_site(site)
     port = _free_port()
@@ -1048,7 +1048,11 @@ def test_warmup_waits_for_the_data_module(browser, tmp_path):
             # The warm-up is an idle callback of the load event: 3 s at most.
             page.evaluate("() => new Promise((done) => requestIdleCallback(done))")
             assert held, "data.js was never intercepted"
+            page.evaluate(
+                "() => { window.early = resolveIdentityKeys('paddd %xmm0, %xmm1\\n', 'x86'); early.catch(() => {}); }"
+            )
             held.pop().continue_()
+            assert page.evaluate("() => early")
             page.wait_for_function(
                 "() => document.querySelector('#ann-status').textContent.includes('identity')",
                 timeout=8_000,
