@@ -2685,7 +2685,7 @@ function _newIdentityWorker(rows) {
  * announces the run so the page never looks stuck while it prepares. */
 function warmUpIdentity() {
   if (typeof Worker === "undefined") return;
-  loadEncodingsShard().then((rows) => {
+  dataReady.then(() => loadEncodingsShard()).then((rows) => {  // the load event can come before data.js
     if (!rows || _identityWorker) return;
     _identityNote = "byte identity preparing…";
     _renderAnnStatus();

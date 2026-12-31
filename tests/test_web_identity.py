@@ -1031,6 +1031,34 @@ def test_annotate_view_highlights_its_own_nav_pill(browser, tmp_path):
 
 
 @requires_fixtures
+def test_warmup_waits_for_the_data_module(browser, tmp_path):
+    """data.js arrives after the load event, as on a slow machine: the
+    warm-up still runs. The previous warm-up called a function that the
+    module had not set yet, and stopped with a TypeError."""
+    site = tmp_path / "site"
+    _build_site(site)
+    port = _free_port()
+    with _serve(site, port):
+        page = browser.new_page()
+        try:
+            held = []
+            page.route("**/data.js", held.append)
+            page.add_init_script("window.__simdrefWasmBase = location.origin + '/wasm-v1/';")
+            page.goto(f"http://127.0.0.1:{port}/")
+            # The warm-up is an idle callback of the load event: 3 s at most.
+            page.evaluate("() => new Promise((done) => requestIdleCallback(done))")
+            assert held, "data.js was never intercepted"
+            held.pop().continue_()
+            page.wait_for_function(
+                "() => document.querySelector('#ann-status').textContent.includes('identity')",
+                timeout=8_000,
+                polling=100,
+            )
+        finally:
+            page.close()
+
+
+@requires_fixtures
 def test_clear_keeps_the_identity_status(browser, tmp_path):
     """wasm responses held by route interception: annotate once so a
     status base is set, then Clear while the warm-up worker still
